@@ -1,0 +1,2 @@
+<?php
+jsonResponse(['success' => true]);

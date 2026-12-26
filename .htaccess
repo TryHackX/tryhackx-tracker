@@ -1,0 +1,77 @@
+RewriteEngine On
+
+# Set this to the URL path the app is served from.
+#   domain root  -> RewriteBase /
+#   subfolder    -> RewriteBase /tracker/   (matches this folder name under www/)
+RewriteBase /tracker/
+
+# What comes with the code and is not part of the site: no such address. Before the rule that serves every existing file.
+RewriteRule ^(\.git|\.github|\.claude|tests|worker|lang|docs|scratchpad)(/|$) - [R=404,L]
+
+# Block access to hidden files
+<FilesMatch "^\.">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order deny,allow
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# Block direct access to sensitive file extensions, and to copies somebody made by hand (index.php.bak-20260101, index.php~)
+<FilesMatch "(\.(sql|log|bak|old|orig|swp|ini|sh|env|lock|md|py|conf|example|patch|dist)|\.bak-[^/]*|~)$">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order deny,allow
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# Security headers
+<IfModule mod_headers.c>
+    Header set X-Content-Type-Options "nosniff"
+    Header set X-Frame-Options "SAMEORIGIN"
+    Header set Referrer-Policy "strict-origin-when-cross-origin"
+    Header set Permissions-Policy "geolocation=(), microphone=(), camera=()"
+    <FilesMatch "^\d+-[0-9a-f]{8}(-s)?\.webp$">
+        Header set Cross-Origin-Resource-Policy "same-site"
+    </FilesMatch>
+    <FilesMatch "^\d+-\d+x\d+\.(webp|gif)$">
+        Header set Cross-Origin-Resource-Policy "same-site"
+        Header set Cache-Control "public, max-age=86400"
+        Header set Content-Security-Policy "default-src 'none'"
+    </FilesMatch>
+    # A page or a drawing that is only a file: nothing in it runs. Everything PHP answers brings its own policy (includes/csp.php,
+    # Settings → Security & CAPTCHA → Content-Security-Policy). Do not add one here for the pages: a browser obeys both.
+    <FilesMatch "\.(html?|svg)$">
+        Header set Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'self'"
+    </FilesMatch>
+</IfModule>
+
+# Prevent directory listings
+Options -Indexes
+
+# Pass the Authorization header to PHP (php-fpm / CGI drop it otherwise) — needed by the bearer S2S API
+<IfModule mod_setenvif.c>
+    SetEnvIf Authorization "(.+)" HTTP_AUTHORIZATION=$1
+</IfModule>
+
+# Serve static assets directly
+RewriteCond %{REQUEST_FILENAME} -f [OR]
+RewriteCond %{REQUEST_FILENAME} -d
+RewriteRule ^ - [L]
+
+# Published pictures: the copy kept as a file (thumbs/i, includes/thumbs.php) when there is one, else the site. %2 is the folder the site is in.
+RewriteCond %{QUERY_STRING} ^$
+RewriteCond $0#%{REQUEST_URI} ^([^#]*)#(.*)\1$
+RewriteCond %{DOCUMENT_ROOT}%2thumbs/i/$1 -f
+RewriteRule ^i/([0-9]+-[0-9]+x[0-9]+\.(?:webp|gif))$ thumbs/i/$1 [L]
+RewriteCond %{QUERY_STRING} ^full=1$
+RewriteRule ^i/([0-9]+)-([0-9]+)x([0-9]+)\.(webp|gif)$ api.php?endpoint=image&id=$1&w=$2&h=$3&ext=$4&full=1 [L]
+RewriteRule ^i/([0-9]+)-([0-9]+)x([0-9]+)\.(webp|gif)$ api.php?endpoint=image&id=$1&w=$2&h=$3&ext=$4 [L]
+
+# Route everything else to index.php
+RewriteRule ^(.*)$ index.php?action=$1 [QSA,L]

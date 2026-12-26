@@ -1,0 +1,55 @@
+# Whatever the site writes into config/ stays on its server: the database password, the panel's password and
+# second factor, state, caches, lists of addresses, icon packages somebody has bought a licence for.
+config/*
+!config/.htaccess
+!config/app.php
+
+# Stray backups — must never ship to production (e.g. hash.txt.orig leaks the admin hash)
+*.orig
+*.bak
+
+# Local deploy secrets / worker config copies
+worker/tracker-metadata.conf
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Python bytecode (worker)
+__pycache__/
+*.pyc
+
+# Local working notes / tooling — never part of the release
+.claude/
+*.log
+HANDOFF*.md
+SPEC-*.md
+
+# Local test harnesses rendered from a logged-in session — never part of the package.
+_i.html
+_t.html
+_u.html
+_s.html
+
+# Translations installed by the operator through the Languages panel are site data. The two
+# shipped languages are generated from tools/lang_src.d and stay in the repository.
+lang/*.php
+!lang/en.php
+!lang/pl.php
+
+# Hand-made backups on the server (config/database.php.bak-20260907 and the like)
+*.bak-*
+
+# Local scratch harnesses (battery, screenshots) — never part of the release
+scratchpad/
+thumbs/
+tests/.times.json
+
+# The versions of the languages installed in the panel from before their last upload
+lang/.prev/

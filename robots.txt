@@ -1,0 +1,11 @@
+User-agent: *
+Disallow: /api.php
+Disallow: /*action=search&
+Disallow: /*action=u&
+Disallow: /*action=account
+Disallow: /*action=login
+Disallow: /*action=register
+Disallow: /*action=reset
+Disallow: /*action=verify
+Disallow: /*action=emailchange
+Disallow: /*action=unsubscribe
