@@ -1,0 +1,33 @@
+# /etc/tracker-metadata.conf, root:tracker, mode 0640: it holds the database password. Every key is in worker/README.md ("The conf file").
+# federation.py uses [db] too; everything else of its own is in the panel.
+[db]
+host = localhost
+name = tracker
+user = tracker_meta
+password = CHANGE_ME
+
+[worker]
+# fetches at once, 1-64; the panel's number goes over it
+concurrency = 3
+timeout_seconds = 180
+poll_interval = 3
+stale_claim_minutes = 10
+# the panel looks at this path and no other
+heartbeat_file = /home/tracker/metadata_worker/heartbeat
+listen_port = 6881
+# YOUR tracker first (the announce URL clients use), then a few public ones
+trackers = udp://tracker.example.org:6969/announce,udp://tracker.opentrackr.org:1337/announce,udp://open.stealth.si:80/announce,udp://tracker.torrent.eu.org:451/announce
+# paths stored of one torrent, 1-50000; the panel's number goes over it
+max_files = 5000
+# the index as the second queue; without it only the whitelist is served
+# index_table = index_hashes
+# index_files_table = index_files
+# 0: no file lists for the index, only names and sizes
+# index_keep_files = 1
+# where DHT starts from, host:port
+# dht_routers = router.bittorrent.com:6881,router.utorrent.com:6881,dht.transmissionbt.com:6881,dht.aelitis.com:6881,dht.libtorrent.org:25401
+# bytes a second
+# download_rate_limit = 262144
+# connections_limit = 200
+tmp_dir = /home/tracker/metadata_worker/tmp
+log_level = INFO

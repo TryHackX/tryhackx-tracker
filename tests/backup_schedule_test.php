@@ -1,0 +1,181 @@
+<?php
+$GLOBALS['mails'] = [];
+function sendEmail(string $to, string $subject, string $plainText, string $htmlBody, array $cfg, string $unsubscribeUrl = ''): bool {
+    $GLOBALS['mails'][] = ['to' => $to, 'subject' => $subject, 'plain' => $plainText];
+    return true;
+}
+require_once __DIR__ . '/_backup.php';
+$root = dirname(__DIR__);
+$db = getDb();
+langInit(getSettings($db));
+$b = new BackupBench();
+$command = $b->command();
+if ($command === null) { skip('the schedule', 'the folder for temporary files has a space in its name'); finish(); }
+$plan = json_encode(['days' => ['wed'], 'time' => '04:00']);
+$cfg = ['backup_enabled' => '1', 'backup_cmd' => $command, 'backup_dir' => $b->dir, 'backup_script_path' => '', 'backup_profile' => 'tracker-lekki', 'backup_schedule' => $plan, 'backup_schedule_tz' => 'UTC',
+        'backup_trial_days' => '0', 'backup_keep' => '0', 'backup_keep_days' => '0', 'backup_max_size_gb' => '0', 'backup_nice' => '0', 'site_email' => 'owner@example.org', 'site_name' => 'Test Tracker'];
+$b->env(['BACKUP_SCRIPT' => '/nonexistent/Backup-serwera.sh']);
+$at = static fn(string $when): int => (new DateTimeImmutable($when, new DateTimeZone('UTC')))->getTimestamp();
+$wednesday = $at('2031-01-08 04:00');
+$tick = static function (int $now, array $more = []) use ($db, &$cfg): array { return backupTick($db, array_replace($cfg, $more), $now); };
+$settled = static function (int $now = 0) use ($b): array {
+    $st = $b->wait();
+    $b->until(static fn(): bool => !is_dir($b->here . '/.tracker-backup.lock.d'), 10);
+    foreach ($now > 0 ? $b->files() : [] as $f) touch($b->here . '/' . $f, $now);
+    return $st;
+};
+@unlink(backupStateFile());
+
+check('the panel reaches the program through its own command', backupCheck($cfg)['ok'] === true, json_encode(backupCheck($cfg)));
+check('a minute before the moment nothing runs', $tick($wednesday - 60)['skipped'] === 'not due');
+$t = $tick($wednesday + 20);
+$st = $settled($wednesday + 30);
+check('at the moment a backup is made, with the profile from Settings', $t['started'] && ($st['state'] ?? '') === 'done' && $st['profile'] === 'tracker-lekki' && count($b->files()) === 1, json_encode([$t, $st]));
+check('a minute later it is not made again', !$tick($wednesday + 80)['started'] && backupStateRead()['last_run_result'] === 'done');
+check('nor an hour later, nor the next day', !$tick($wednesday + 3600)['started'] && !$tick($wednesday + 86400)['started']);
+check('with backups off, or without a plan, nothing happens at all', !$tick($wednesday + 7 * 86400, ['backup_enabled' => '0'])['enabled'] && $tick($wednesday + 7 * 86400, ['backup_schedule' => ''])['skipped'] === 'no schedule');
+
+$next = $wednesday + 7 * 86400;
+$b->env(['DUMP_FAIL' => '1']);
+$t = $tick($next + 20);
+$settled();
+$after = $tick($next + 80);
+check('one that broke off is noticed', $t['started'] && str_contains((string)$after['error'], 'mariadb-dump failed') && str_contains((string)backupProblem($cfg), 'the last backup failed'), json_encode([$t, $after]));
+check('… and tried again after a quarter of an hour, not before', !$tick($next + 80 + 840)['started'] && $tick($next + 80 + 900)['started']);
+$settled();
+$b->env(['DUMP_FAIL' => null, 'DB_BYTES' => (string)(30 * 1073741824), 'FREE_BYTES' => '1000']);
+$now = $next + 80 + 960;
+$tick($now);
+$refused = $tick($now + 900);
+check('one that could not even begin counts the same', !$refused['started'] && str_contains((string)$refused['error'], 'Not enough room'), json_encode($refused));
+check('until then nobody gets a mail', $GLOBALS['mails'] === []);
+for ($i = 2; $i <= 6; $i++) $last = $tick($now + 900 * $i);
+check('after the fourth try it stops until the next moment', !$last['started'] && $last['error'] === null && (int)backupStateRead()['retry_at'] === 0, json_encode($last));
+check('… and one mail says why', count($GLOBALS['mails']) === 1 && $GLOBALS['mails'][0]['to'] === 'owner@example.org' && str_contains($GLOBALS['mails'][0]['plain'], 'Not enough room')
+      && str_contains($GLOBALS['mails'][0]['plain'], '5 '), json_encode($GLOBALS['mails']));
+$b->env(['DB_BYTES' => null, 'FREE_BYTES' => null]);
+$tick($next + 7 * 86400 + 20);
+$settled($next + 7 * 86400 + 30);
+$tick($next + 7 * 86400 + 80);
+check('the next good one ends the trouble', backupProblem($cfg) === null && backupStateRead()['last_run_result'] === 'done' && (int)backupStateRead()['retry_count'] === 0, json_encode(backupStateRead()['problem']));
+$again = $next + 14 * 86400;
+$b->env(['DUMP_SLOW' => '60']);
+$tick($again + 20);
+$b->until(static fn(): bool => str_starts_with((string)($b->state()['step'] ?? ''), 'dumping'));
+backupCancel($cfg);
+$b->env(['DUMP_SLOW' => null]);
+$tick($again + 80);
+check('one stopped by hand is no trouble and is not tried again', backupProblem($cfg) === null && !$tick($again + 80 + 1000)['started'] && backupStateRead()['last_run_result'] === 'cancelled', json_encode(backupStateRead()));
+
+$b->fresh();
+$cfg['backup_dir'] = $b->dir;
+@unlink(backupStateFile());
+$GLOBALS['mails'] = [];
+$b->old('tracker-db-20260101-000000', 1);
+$archive = $b->here . '/tracker-db-20260101-000000.sql.gz';
+backupStateUpdate(function (array &$s) use ($wednesday) { $s['last_schedule_at'] = $wednesday + 60 * 86400; return true; });
+touch($archive, $wednesday - 30 * 86400);
+$tick($wednesday + 60);
+check('a plan just switched on is given its time', backupProblem($cfg) === null);
+$tick($wednesday + 7 * 86400 + 60);
+check('one moment missed is not yet a trouble', backupProblem($cfg) === null, (string)backupProblem($cfg));
+$t = $tick($wednesday + 14 * 86400 + 60);
+check('two in a row are, and one mail says so', str_contains((string)backupProblem($cfg), 'no backup since') && $t['mailed'] && count($GLOBALS['mails']) === 1, json_encode([$t, backupProblem($cfg)]));
+check('… only once', !$tick($wednesday + 15 * 86400)['mailed'] && count($GLOBALS['mails']) === 1);
+check('… or never, where the mail is switched off', (static function () use ($tick, $wednesday, $cfg): bool {
+    backupStateUpdate(function (array &$s) { $s['problem']['mailed'] = false; return true; });
+    return !$tick($wednesday + 15 * 86400 + 60, ['backup_notify' => '0'])['mailed'] && backupProblem($cfg) !== null;
+})());
+touch($archive, $wednesday + 15 * 86400);
+$tick($wednesday + 16 * 86400);
+check('a fresh archive ends it', backupProblem($cfg) === null);
+
+$b->fresh();
+$cfg['backup_dir'] = $b->dir;
+$b->env(['BACKUP_CLOSE_WAIT' => '3', 'DUMP_SLOW' => '3']);
+$id = $b->old('tracker-db-20260101-000000', 1, 'tracker-db');
+$r = backupRestoreDb($cfg, $id, 'tracker', 'tracker', false, ['type' => 'admin', 'id' => null, 'name' => 'admin']);
+$t0 = time();
+check('a second restore is refused while the first one runs', $r['ok'] && !backupRestoreDb($cfg, $id, 'tracker', 'tracker')['ok'], json_encode($r));
+$b->until(static fn(): bool => ($b->state()['step'] ?? '') === 'saving');
+check('while the present database is being saved the site is open', backupGate($t0 + 20) === null && is_file(backupGateFile()));
+$b->until(static fn(): bool => in_array($b->state()['step'] ?? '', ['closing', 'loading'], true));
+$gate = backupGate($t0 + 40);
+check('before the first table goes it closes', $gate !== null && in_array($gate['step'], ['closing', 'loading'], true), json_encode([$gate, $b->state()]));
+$st = $settled();
+$b->env(['BACKUP_CLOSE_WAIT' => '0', 'DUMP_SLOW' => null]);
+check('when the copy is in it opens', ($st['state'] ?? '') === 'done' && backupGate($t0 + 60) === null && !is_file(backupGateFile()), json_encode($st));
+whitelistStateUpdate(function (array &$s) { $s['regen_needed'] = false; return true; });
+$db->exec('DELETE FROM audit_log');
+check('… then the list the tracker reads is written anew, and the log says who restored what', backupAfterRestore($db) && whitelistStateRead()['regen_needed'] === true
+      && (int)$db->query("SELECT COUNT(*) FROM audit_log WHERE action = 'backup.restore' AND actor_name = 'admin' AND ok = 1")->fetchColumn() === 1, json_encode($db->query('SELECT * FROM audit_log')->fetchAll(PDO::FETCH_ASSOC)));
+check('… once', !backupAfterRestore($db));
+$r = backupRestoreDb($cfg, 'tracker-db-20200101-000000', 'tracker', 'tracker');
+check('a restore that does not begin leaves the site open', !$r['ok'] && !is_file(backupGateFile()), json_encode($r));
+$lost = ['cfg' => ['backup_cmd' => 'bash /nonexistent/helper', 'backup_dir' => $b->dir], 'id' => 'x', 'db' => 'tracker', 'step' => 'loading', 'bytes' => 10, 'loaded' => 4, 'since' => $t0, 'asked_at' => $t0, 'heard_at' => $t0];
+backupGateWrite($lost);
+check('without an answer it stays closed for two minutes', backupGate($t0 + 100) !== null);
+check('… and then opens rather than stay closed for ever', backupGate($t0 + 130) === null && !is_file(backupGateFile()));
+file_put_contents(backupGateFile(), 'nonsense');
+check('a file that says nothing does not close it', backupGate() === null && !is_file(backupGateFile()));
+
+$ask = static function (string $address): array {
+    $answer = fopen(testSite() . $address, 'r', false, stream_context_create(['http' => ['ignore_errors' => true, 'timeout' => 20]]));
+    $headers = stream_get_meta_data($answer)['wrapper_data'];
+    return [(int)explode(' ', $headers[0])[1], (string)stream_get_contents($answer), implode("\n", $headers)];
+};
+backupGateWrite(array_replace($lost, ['bytes' => 200, 'loaded' => 86, 'asked_at' => time() + 600]));
+[$code, $body, $headers] = $ask('?action=stats');
+check('every page says it opens by itself, and how far it is', $code === 503 && str_contains($body, '43%') && str_contains($body, 'http-equiv="refresh"') && str_contains($headers, 'Retry-After: 15'), "$code " . substr($body, 0, 300));
+[$code, $body] = $ask('api.php?endpoint=tracker_stats');
+$json = json_decode($body, true);
+check('so does the API', $code === 503 && ($json['restoring']['percent'] ?? null) === 43 && $json['success'] === false, "$code $body");
+$janitor = (string)shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg("$root/tools/janitor.php") . ' 2>&1');
+check('and the jobs of every minute wait', str_contains($janitor, 'being loaded') && !str_contains($janitor, '[timeline]'), $janitor);
+@unlink(backupGateFile());
+check('afterwards it is open again', $ask('')[0] === 200);
+$four = json_encode(['days' => ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'], 'time' => '04:00']);
+$three = (new DateTimeImmutable('2026-03-10 15:00', new DateTimeZone('Europe/Warsaw')))->getTimestamp();
+$at = fn(string $enabled, string $plan) => ['backup_enabled' => $enabled, 'backup_schedule' => $plan, 'backup_schedule_tz' => 'Europe/Warsaw'];
+$due = fn(int $now) => backupScheduleDue($four, 'Europe/Warsaw', (int)backupStateRead()['last_schedule_at'], $now);
+$begin = function (array $was, array $is) use ($three): void { backupStateUpdate(function (&$s) { $s['last_schedule_at'] = 0; }); backupScheduleBegins($was, $is, $three); };
+$begin($at('0', $four), $at('1', $four));
+check('switched on at 15:00 for 04:00: no copy today, one tomorrow at four', !$due($three + 60) && $due($three + 13 * 3600 + 60) && !$due($three + 12 * 3600));
+$begin($at('1', '{"days":["mon"],"time":"03:00"}'), $at('1', $four));
+check('… the same when only the hour was changed', !$due($three + 60));
+$begin($at('1', $four), $at('1', $four));
+check('… while saving something else moves nothing: a copy missed this morning is still made', $due($three + 60));
+
+$b->fresh();
+$cfg['backup_dir'] = $b->dir;
+@unlink(backupStateFile());
+@unlink(backupGateFile());
+$GLOBALS['mails'] = [];
+$day = $wednesday + 28 * 86400;
+$trial = ['backup_trial_days' => '7'];
+$tick($day + 20, $trial); $settled($day + 30);
+$tick($day + 80, $trial);
+$st = $settled();
+check('after a scheduled copy it is loaded on trial', ($st['mode'] ?? '') === 'trial' && $st['state'] === 'done' && backupStateRead()['last_trial_at'] === $day + 80, json_encode($st));
+$tick($day + 140, $trial);
+check('… once', backupStateRead()['last_trial'] === '' && ($b->state()['started_at'] ?? 0) === $st['started_at'] && backupProblem($cfg) === null);
+backupStateUpdate(function (array &$s) { $s['last_trial_at'] = 0; return true; });
+$tick($day + 200, $trial);
+check('a copy that was tried is not tried again, however long ago that was', backupStateRead()['last_trial_at'] === 0 && backupStateRead()['last_trial'] === '');
+$b->env(['LOAD_FAIL' => 'always']);
+$week = $day + 7 * 86400;
+$t = $tick($week + 20, $trial); $settled($week + 30);
+check('… and never stands in the way of the next one', $t['started'] && $t['error'] === null, json_encode($t));
+$tick($week + 80, $trial); $settled();
+$b->env(['LOAD_FAIL' => null]);
+$t = $tick($week + 140, $trial);
+check('one that does not load is an alarm with a mail', str_contains((string)$t['error'], 'does not load') && str_contains((string)backupProblem($cfg), 'could not be restored in a trial') && count($GLOBALS['mails']) === 1, json_encode([$t, count($GLOBALS['mails'])]));
+$next = $week + 7 * 86400;
+$tick($next + 20, $trial); $settled($next + 30); $tick($next + 80, ['backup_trial_days' => '0']);
+check('… until the next copy is made', backupProblem($cfg) === null, json_encode(backupStateRead()['problem']));
+check('nought days, encrypted copies and copies with the whole index mean no trial', !array_filter([['backup_trial_days' => '0'], ['backup_gpg_recipient' => 'me@example.org'], ['backup_profile' => 'tracker-pelny']], function (array $more) use ($cfg, $trial, $next) {
+    backupStateUpdate(function (array &$s) { $s['last_trial_at'] = 0; $s['last_trial'] = ''; $s['last_run_source'] = 'schedule'; $s['last_run_result'] = 'done'; return true; });
+    backupTrialBegin(array_replace($cfg, $trial, $more), $next + 200);
+    return backupStateRead()['last_trial_at'] !== 0;
+}));
+finish();
